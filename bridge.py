@@ -2,14 +2,17 @@ import logging
 import os
 import json
 import time
+import tempfile
 from mcp.server.fastmcp import FastMCP
 
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
+# Use temp directory for cross-platform compatibility
+TEMP_DIR = tempfile.gettempdir()
 CONFIG = {
-    'PACKET_FILE': r'C:\Users\Wireshark\Downloads\mcp_packet_details.txt',
-    'INTERFACES_FILE': r'C:\Users\Wireshark\Downloads\network_interfaces.txt',
+    'PACKET_FILE': os.path.join(TEMP_DIR, 'mcp_packet_details.txt'),
+    'INTERFACES_FILE': os.path.join(TEMP_DIR, 'network_interfaces.txt'),
     'MAX_DISPLAY_PACKETS': 100,
 }
 
@@ -52,6 +55,28 @@ def get_network_interfaces():
         
         import subprocess
         
+        # Try to get network interfaces using cross-platform commands
+        try:
+            # Try Linux/macOS first
+            result = subprocess.run(['ip', 'link', 'show'], 
+                                    capture_output=True, 
+                                    text=True, 
+                                    timeout=5)
+            if result.returncode == 0:
+                interfaces = []
+                for line in result.stdout.split('\n'):
+                    if ': ' in line and not line.startswith(' '):
+                        parts = line.split(': ')
+                        if len(parts) >= 2:
+                            interface_name = parts[1].split('@')[0]
+                            if interface_name and interface_name != 'lo':
+                                interfaces.append(interface_name)
+                if interfaces:
+                    return '\n'.join(interfaces)
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            pass
+        
+        # Fallback to Windows wmic
         result = subprocess.run(['wmic', 'nic', 'get', 'Name,NetConnectionStatus'], 
                                 capture_output=True, 
                                 text=True, 
@@ -62,7 +87,7 @@ def get_network_interfaces():
             if line.strip():
                 interfaces.append(line.strip())
         
-        return '\n'.join(interfaces)
+        return '\n'.join(interfaces) if interfaces else "No network interfaces found"
     
     except Exception as e:
         logger.error(f"Error retrieving network interfaces: {e}")
@@ -75,6 +100,18 @@ def get_interface_details(interface_name):
     try:
         import subprocess
         
+        # Try Linux/macOS first
+        try:
+            result = subprocess.run(['ip', 'addr', 'show', interface_name], 
+                                    capture_output=True, 
+                                    text=True, 
+                                    timeout=5)
+            if result.returncode == 0:
+                return result.stdout.strip()
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            pass
+        
+        # Fallback to Windows wmic
         result = subprocess.run(
             ['wmic', 'nic', 'where', f'Name="{interface_name}"', 'get', '*'], 
             capture_output=True, 
@@ -128,10 +165,15 @@ async def get_interface_details_tool(interface_name: str) -> str:
     logger.debug(f"Retrieving details for interface: {interface_name}")
     return get_interface_details(interface_name)
 
-# Main execution
-if __name__ == "__main__":
+def main():
+    """
+    Main entry point for the MCP server
+    """
     try:
         logger.info("Starting MCP server for Wireshark packet analysis")
         mcp.run(transport='stdio')
     except Exception as e:
         logger.error(f"MCP server error: {e}")
+
+if __name__ == "__main__":
+    main()
